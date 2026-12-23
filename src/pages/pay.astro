@@ -3,8 +3,15 @@ import "@fontsource-variable/instrument-sans";
 import "@fontsource-variable/bricolage-grotesque";
 
 const name = "Monawwar Abdullah";
-const upi = "7004435758@yescred";
+const upi = "monawwarx@ybl";
 const presets = [100, 500, 1000, 2000];
+const apps = [
+	["Paytm", "paytmmp://pay"],
+	["CRED", "credpay://upi/pay"],
+	["PhonePe", "phonepe://pay"],
+	["Google Pay", "gpay://upi/pay"],
+	["BHIM", "bhim://upi/pay"],
+];
 ---
 
 <html lang="en-IN">
@@ -13,6 +20,7 @@ const presets = [100, 500, 1000, 2000];
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
 		<meta name="robots" content="noindex, nofollow" />
 		<meta name="referrer" content="no-referrer" />
+		<meta name="format-detection" content="telephone=no" />
 		<link rel="icon" href="/favicon.ico" />
 		<title>Pay {name} via UPI</title>
 	</head>
@@ -34,9 +42,12 @@ const presets = [100, 500, 1000, 2000];
 				</header>
 				<label class="amount">
 					<span aria-hidden="true">₹</span>
-					<input id="amount" type="text" inputmode="decimal" enterkeyhint="go"
-						placeholder="0" aria-label="Amount in rupees" aria-describedby="error"
-						spellcheck="false" autocomplete="off" required />
+					<span class="figure">
+						<input id="amount" type="text" inputmode="decimal" enterkeyhint="go"
+							placeholder="0" aria-label="Amount in rupees" aria-describedby="error"
+							spellcheck="false" autocomplete="off" required />
+						<span id="digits" aria-hidden="true"></span>
+					</span>
 				</label>
 				<div id="error" role="alert"></div>
 				<div class="presets">
@@ -60,8 +71,14 @@ const presets = [100, 500, 1000, 2000];
 				</button>
 				<h1 id="summary"></h1>
 				<p>To {name}</p>
-				<img id="qr" alt="UPI payment QR code" width="246" height="246" />
-				<p>Scan with your UPI app</p>
+				<div id="apps" hidden>
+					{apps.map(([label, scheme]) => <a data-scheme={scheme}>{label}</a>)}
+					<button type="button" id="toggle-qr" aria-expanded="false" aria-controls="scan">Show QR</button>
+				</div>
+				<div id="scan">
+					<img id="qr" alt="UPI payment QR code" width="246" height="246" />
+					<p>Scan with your UPI app</p>
+				</div>
 				<a class="primary" id="open" hidden>Open UPI app</a>
 			</dialog>
 			<button type="button" class="copy" aria-label={`Copy UPI ID ${upi}`}>
@@ -88,8 +105,90 @@ const presets = [100, 500, 1000, 2000];
 	const openApp = document.querySelector<HTMLAnchorElement>("#open")!;
 	const copy = document.querySelector<HTMLButtonElement>(".copy")!;
 	const digits = new Intl.NumberFormat("en-IN");
+	const figure = amount.parentElement!;
+	const overlay = document.querySelector<HTMLElement>("#digits")!;
+	const apps = document.querySelector<HTMLElement>("#apps")!;
+	const scan = document.querySelector<HTMLElement>("#scan")!;
+	const toggleQR = document.querySelector<HTMLButtonElement>("#toggle-qr")!;
+
+	// Compensate only for Safari panning the visual viewport. A keyboard
+	// resize with no pan must never change the form's position or dimensions.
+	const viewport = window.visualViewport;
+	if (viewport) {
+		const main = document.querySelector("main")!;
+		const followPan = () => {
+			const offset = viewport.scale === 1 && viewport.height >= 300
+				? Math.max(0, viewport.offsetTop) : 0;
+			main.style.transform = offset ? `translateY(${offset}px)` : "";
+		};
+		viewport.addEventListener("resize", followPan);
+		viewport.addEventListener("scroll", followPan);
+	}
+
+	// Mirror the text only while animating. Native input keeps the selection and caret.
+	const corner = { transform: "translate(.34em, .52em) scale(.55)", opacity: 0 };
+	const resting = { transform: "translate(0, 0) scale(1)", opacity: 1 };
+	const easeOut = "cubic-bezier(.18,.78,.28,1)";
+	let previousValue = "";
+
+	function playDigit(digit: HTMLElement, reverse = false, delay = 0, duration = 235) {
+		const motion = digit.animate(reverse ? [resting, corner] : [corner, resting], {
+			duration, delay, fill: "both", easing: reverse ? "cubic-bezier(.4,0,.7,.3)" : easeOut,
+		});
+		// A later keystroke may already have replaced this animation.
+		motion.onfinish = () => {
+			if (digit.isConnected && digit === overlay.querySelector("b:last-of-type")) overlay.replaceChildren();
+		};
+	}
+
+	function canAnimate() {
+		return typeof overlay.animate === "function" && amount.getAttribute("aria-invalid") !== "true"
+			&& matchMedia("(prefers-reduced-motion: no-preference)").matches;
+	}
+
+	function animateEdit(event: Event) {
+		const before = previousValue;
+		update();
+		if (!(event instanceof InputEvent) || !canAnimate()) return;
+		const caret = amount.selectionStart!;
+		const digit = document.createElement("b");
+		if (event.inputType.startsWith("delete")) {
+			// Find the removed digit by its distance from the right, ignoring regrouped commas.
+			const suffix = amount.value.slice(caret).replaceAll(",", "");
+			const old = before.replaceAll(",", "");
+			const index = old.length - suffix.length - 1;
+			if (old.length !== amount.value.replaceAll(",", "").length + 1 || !/^[0-9]$/.test(old[index])) return;
+			const outgoing = document.createElement("span");
+			outgoing.className = "outgoing";
+			digit.textContent = old[index];
+			outgoing.append(digit, amount.value.slice(caret));
+			const remaining = document.createElement("span");
+			remaining.textContent = amount.value;
+			overlay.append(remaining, outgoing);
+			if (!suffix && amount.value) {
+				remaining.animate([{ transform: `translateX(-${digit.offsetWidth}px)` }, { transform: "translateX(0)" }],
+					{ duration: 165, easing: "ease-in-out" });
+			}
+			playDigit(digit, true, 0, 165);
+		} else if (event.data && /^\d$/.test(event.data) && amount.value[caret - 1] === event.data) {
+			digit.textContent = event.data;
+			overlay.append(amount.value.slice(0, caret - 1), digit, amount.value.slice(caret));
+			playDigit(digit);
+		}
+	}
+
+	function animatePreset() {
+		if (!canAnimate()) return;
+		for (const [i, char] of [...amount.value].entries()) {
+			const digit = document.createElement("b");
+			digit.textContent = char;
+			overlay.append(digit);
+			playDigit(digit, false, i * 24, 165);
+		}
+	}
 
 	function update() {
+		overlay.replaceChildren();
 		const raw = amount.value.replaceAll(",", "");
 		const valid = /^\d{0,8}(\.\d{0,2})?$/.test(raw);
 		pay.disabled = !valid || !(Number(raw) > 0);
@@ -107,7 +206,8 @@ const presets = [100, 500, 1000, 2000];
 			}
 			amount.setSelectionRange(caret, caret);
 		}
-		amount.style.setProperty("--length", String(Math.min(14, Math.max(1, amount.value.length))));
+		previousValue = amount.value;
+		figure.style.setProperty("--length", String(Math.min(14, Math.max(1, amount.value.length))));
 	}
 
 	amount.addEventListener("beforeinput", (event) => {
@@ -125,7 +225,8 @@ const presets = [100, 500, 1000, 2000];
 			amount.setSelectionRange(start + 1, start + 1);
 		}
 	});
-	amount.addEventListener("input", update);
+	amount.addEventListener("input", animateEdit);
+	amount.addEventListener("blur", () => overlay.replaceChildren());
 	amount.addEventListener("paste", (event) => {
 		const text = event.clipboardData?.getData("text").trim().replace(/^₹\s*/, "") ?? "";
 		// Reject ambiguous decimal commas instead of silently changing the value.
@@ -144,6 +245,7 @@ const presets = [100, 500, 1000, 2000];
 		button.addEventListener("click", () => {
 			amount.value = button.value;
 			update();
+			animatePreset();
 		});
 	});
 
@@ -152,7 +254,14 @@ const presets = [100, 500, 1000, 2000];
 	update();
 
 	const android = /Android/i.test(navigator.userAgent);
-	const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+	const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+		(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+	function showQR(show: boolean) {
+		scan.hidden = !show;
+		toggleQR.textContent = show ? "Hide QR" : "Show QR";
+		toggleQR.setAttribute("aria-expanded", String(show));
+	}
+	toggleQR.addEventListener("click", () => showQR(scan.hidden));
 	form.addEventListener("submit", (event) => {
 		event.preventDefault();
 		update();
@@ -163,10 +272,15 @@ const presets = [100, 500, 1000, 2000];
 		const svg = renderSVG(uri, { ecc: "M", border: 4 });
 		document.querySelector<HTMLImageElement>("#qr")!.src = "data:image/svg+xml," + encodeURIComponent(svg);
 		document.querySelector("#summary")!.textContent = "₹" + digits.format(Number(value));
-		if (android || ios) {
+		if (ios) {
+			apps.hidden = false;
+			showQR(false);
+			apps.querySelectorAll<HTMLAnchorElement>("a").forEach((link) => {
+				link.href = uri.replace("upi://pay", link.dataset.scheme!);
+			});
+		} else if (android) {
 			openApp.hidden = false;
-			openApp.href = ios ? uri.replace("upi://", "gpay://upi/") : uri;
-			openApp.textContent = ios ? "Open Google Pay" : "Open UPI app";
+			openApp.href = uri;
 		}
 		dialog.append(copy);
 		dialog.showModal();
@@ -222,6 +336,7 @@ const presets = [100, 500, 1000, 2000];
 		box-shadow: 0 0 0 1.5px white, inset 0 0 0 1px #eee;
 	}
 	.recipient span { margin-left: 5px; color: #575854; }
+	.amount, .amount * { -webkit-tap-highlight-color: transparent; }
 	.amount {
 		cursor: text;
 		container-type: inline-size;
@@ -232,19 +347,42 @@ const presets = [100, 500, 1000, 2000];
 		transition: border-color .18s;
 	}
 	.amount:focus-within { border-color: currentColor; }
-	.amount span { font: 500 clamp(28px, 8cqw, 38px) system-ui; color: #737571; }
-	input {
+	.amount > span:first-child { font: 500 clamp(28px, 8cqw, 38px) system-ui; color: #737571; }
+	.figure {
+		position: relative;
 		flex: 1;
-		width: 0;
+		min-width: 0;
+		text-align: right;
+		font: 800 min(29cqw, 126px, 127cqw / var(--length, 1)) / 1.18 "Bricolage Grotesque Variable", sans-serif;
+		font-kerning: none;
+		transform-origin: right center;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.figure { transform: scale(.9); transition: transform .22s cubic-bezier(.2,.8,.25,1); }
+		.figure:focus-within { transform: scale(1); }
+	}
+	input {
+		display: block;
+		width: 100%;
+		-webkit-appearance: none;
+		appearance: none;
+		box-shadow: none;
 		border: 0;
 		outline: 0;
 		background: transparent;
 		padding: 0;
 		color: inherit;
 		text-align: right;
-		font: 800 min(29cqw, 126px, 127cqw / var(--length, 1)) / 1.18 "Bricolage Grotesque Variable", sans-serif;
-		letter-spacing: normal;
+		font: inherit;
+		font-kerning: none;
+		caret-color: #111210;
 	}
+	#digits { position: absolute; inset: 0; overflow: hidden; pointer-events: none; user-select: none; white-space: pre; }
+	#digits :global(b), #digits :global(span) { display: inline-block; font: inherit; }
+	#digits :global(.outgoing) { position: absolute; right: 0; top: 0; visibility: hidden; }
+	#digits :global(.outgoing b) { visibility: visible; }
+	.figure:has(#digits:not(:empty)) input::placeholder { opacity: 0; }
+	.figure:has(#digits:not(:empty)) input { color: transparent; -webkit-text-fill-color: transparent; }
 	input::placeholder { color: #70736e; opacity: 1; }
 	#error:not(:empty) { margin-top: 10px; color: #ad2626; font-size: 14px; }
 	button, a {
@@ -292,10 +430,21 @@ const presets = [100, 500, 1000, 2000];
 	p { margin: 4px 0; color: #565854; }
 	#qr { width: min(100%, 262px); height: auto; display: block; margin: 0 auto; }
 	#open { margin-top: 20px; height: 52px; font-size: 17px; }
-	@media (max-height: 540px) {
+	#apps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 22px 0 8px; }
+	#apps[hidden] { display: none; }
+	#apps :is(a, button) { min-height: 48px; font-weight: 600; }
+	#apps a:hover { color: white; background: #111210; }
+	/* Use the phone's width so opening the keyboard cannot change the layout. */
+	@media (max-width: 600px) {
+		main { padding-top: max(env(safe-area-inset-top), clamp(20px, 11vw, 54px)); }
+		.amount { margin-top: 10px; height: clamp(100px, 30vw, 132px); }
+		.presets { margin: 14px 0 20px; }
+		.primary { height: 54px; }
+	}
+	@media (min-width: 601px) and (max-height: 540px) {
 		main { padding-top: 14px; }
 		.amount { margin-top: 0; height: 105px; }
-		input { max-height: 100px; font-size: min(84px, 127cqw / var(--length, 1)); }
+		.figure { font-size: min(84px, 127cqw / var(--length, 1)); }
 		.presets { margin: 12px 0 16px; }
 		.primary { height: 50px; }
 	}
